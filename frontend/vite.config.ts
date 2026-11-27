@@ -3,6 +3,16 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  worker: { format: 'es' },
+  optimizeDeps: {
+    include: [
+      'pdfjs-dist',
+      'codemirror',
+      '@codemirror/state',
+      '@codemirror/view',
+      '@codemirror/lang-javascript',
+    ],
+  },
   server: { port: 5173, strictPort: true, proxy: { '/api': 'http://127.0.0.1:3000' } },
   build: { sourcemap: false },
 });

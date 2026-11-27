@@ -9,6 +9,7 @@ import { z } from 'zod';
 import {
   spaceDetailSchema,
   createMilestoneSchema,
+  codingSchema,
   progressSchema,
   invitationSchema,
   invitationCreatedSchema,
@@ -27,6 +28,8 @@ function TaskForm({
   task?: Task;
   onDone: () => void;
 }) {
+  const [coding, setCoding] = useState(!!task?.coding);
+  const [samples, setSamples] = useState(task?.coding?.samples ?? [{ input: '', output: '' }]);
   return (
     <ActionForm
       label={task ? 'Save new version' : 'Create task'}
@@ -39,6 +42,15 @@ function TaskForm({
           rubric: str(f, 'rubric'),
           scheduledDate: str(f, 'scheduledDate'),
           estimatedMinutes: Number(f.get('estimatedMinutes')),
+          ...(coding
+            ? {
+                coding: codingSchema.parse({
+                  language: 'javascript',
+                  starterCode: str(f, 'starterCode'),
+                  samples,
+                }),
+              }
+            : {}),
           ...(task ? { expectedVersion: task.version } : {}),
         });
         onDone();
@@ -60,6 +72,81 @@ function TaskForm({
         </select>
       </label>
       <Field name="title" label="Task title" value={task?.title} maxLength={150} />
+      <label>
+        Practice type
+        <select
+          aria-label="Practice type"
+          value={coding ? 'coding' : 'text'}
+          onChange={(e) => setCoding(e.target.value === 'coding')}
+        >
+          <option value="text">Text answer</option>
+          <option value="coding">JavaScript coding</option>
+        </select>
+      </label>
+      {coding && (
+        <>
+          <Field
+            name="starterCode"
+            label="Starter code"
+            type="textarea"
+            required={false}
+            value={task?.coding?.starterCode}
+            maxLength={8000}
+          />
+          <p className="muted">
+            For browser practice, read the sample from <code>input</code> or <code>readline()</code>
+            and print with <code>console.log()</code>. Node.js imports and npm packages require a
+            separate server runtime. Samples are public examples, not hidden tests.
+          </p>
+          {samples.map((sample, index) => (
+            <fieldset key={index} className="coding-sample">
+              <legend>Sample {index + 1}</legend>
+              <label>
+                Input
+                <textarea
+                  aria-label={`Sample ${index + 1} input`}
+                  value={sample.input}
+                  maxLength={2000}
+                  onChange={(e) =>
+                    setSamples(
+                      samples.map((s, i) => (i === index ? { ...s, input: e.target.value } : s)),
+                    )
+                  }
+                />
+              </label>
+              <label>
+                Expected output
+                <textarea
+                  aria-label={`Sample ${index + 1} output`}
+                  value={sample.output}
+                  maxLength={2000}
+                  onChange={(e) =>
+                    setSamples(
+                      samples.map((s, i) => (i === index ? { ...s, output: e.target.value } : s)),
+                    )
+                  }
+                />
+              </label>
+              {samples.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setSamples(samples.filter((_, i) => i !== index))}
+                >
+                  Remove sample {index + 1}
+                </button>
+              )}
+            </fieldset>
+          ))}
+          {samples.length < 5 && (
+            <button
+              type="button"
+              onClick={() => setSamples([...samples, { input: '', output: '' }])}
+            >
+              Add sample
+            </button>
+          )}
+        </>
+      )}
       <Field
         name="prompt"
         label="Question / instructions"
@@ -260,7 +347,7 @@ export function SpaceView({ id }: { id: string }) {
               </details>
               {milestones.length > 0 && (
                 <details className="prep-card">
-                  <summary>Add a text task</summary>
+                  <summary>Add a task</summary>
                   <TaskForm spaceId={id} milestones={milestones} onDone={refresh} />
                 </details>
               )}

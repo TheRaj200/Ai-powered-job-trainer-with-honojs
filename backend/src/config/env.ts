@@ -12,6 +12,20 @@ const schema = z
     GITHUB_CLIENT_ID: z.string().min(1).optional(),
     GITHUB_CLIENT_SECRET: z.string().min(1).optional(),
     LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error', 'silent']).default('info'),
+    CODE_RUNNER: z.enum(['disabled', 'judge0']).default('disabled'),
+    JUDGE0_URL: z
+      .string()
+      .url()
+      .refine((s) => {
+        const u = new URL(s);
+        return u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash;
+      }, 'Use an HTTPS runner URL without credentials or query parameters.')
+      .optional(),
+    JUDGE0_JAVASCRIPT_ID: z.coerce.number().int().positive().optional(),
+    JUDGE0_AUTH_TOKEN: z.string().min(1).optional(),
+    JUDGE0_RAPIDAPI_KEY: z.string().min(1).optional(),
+    CODE_RUNS_PER_USER: z.coerce.number().int().min(1).max(100).default(20),
+    CODE_RUNS_GLOBAL: z.coerce.number().int().min(1).max(10000).default(200),
     AI_PROVIDER: z.enum(['disabled', 'inception', 'gemini', 'openai']).default('disabled'),
     INCEPTION_API_KEY: z.string().trim().min(1).optional(),
     INCEPTION_MODEL: z.string().trim().min(1).max(100).default('mercury-3'),
@@ -28,6 +42,12 @@ const schema = z
     AI_DAILY_REVIEWS_GLOBAL: z.coerce.number().int().min(1).max(10000).default(300),
   })
   .superRefine((value, ctx) => {
+    if (value.CODE_RUNNER === 'judge0' && (!value.JUDGE0_URL || !value.JUDGE0_JAVASCRIPT_ID))
+      ctx.addIssue({
+        code: 'custom',
+        path: ['CODE_RUNNER'],
+        message: 'Set JUDGE0_URL and JUDGE0_JAVASCRIPT_ID before enabling execution.',
+      });
     const keys = {
       inception: value.INCEPTION_API_KEY,
       gemini: value.GEMINI_API_KEY,

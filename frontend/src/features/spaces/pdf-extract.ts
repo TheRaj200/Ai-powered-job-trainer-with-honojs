@@ -7,7 +7,7 @@ export async function extractPdf(
   signal: AbortSignal,
   progress: (page: number, total: number) => void,
 ) {
-  if (file.size > 5 * 1024 * 1024) throw new Error('Choose a PDF smaller than 5 MB.');
+  if (file.size > 30 * 1024 * 1024) throw new Error('Choose a PDF smaller than 30 MB.');
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (new TextDecoder().decode(bytes.subarray(0, 5)) !== '%PDF-')
     throw new Error('This file is not a valid PDF.');

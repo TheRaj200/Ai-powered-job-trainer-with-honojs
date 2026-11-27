@@ -1,4 +1,6 @@
 import { roadmapsRoutes } from './modules/roadmaps/roadmaps.routes.js';
+import { executionsRoutes } from './modules/executions/executions.routes.js';
+import type { ExecutionsService } from './modules/executions/executions.service.js';
 import type { RoadmapsService } from './modules/roadmaps/roadmaps.service.js';
 import { apiCompression } from './middleware/compression.js';
 import { errorHandler } from './middleware/error-handler.js';
@@ -31,6 +33,7 @@ export function createApp(
   spaces?: SpacesService,
   reviews?: ReviewsService,
   roadmaps?: RoadmapsService,
+  executions?: ExecutionsService,
 ) {
   const app = new Hono<RequestEnv>();
   app.use('*', async (c, next) => {
@@ -89,6 +92,10 @@ export function createApp(
     ),
   );
   app.get('/health', (c) => c.json({ status: 'ok' }));
+  if (executions) {
+    app.use('/api/executions/*', loadSession(service, env.APP_ORIGIN));
+    app.route('/api/executions', executionsRoutes(executions));
+  }
   app.route('/api/auth', authRoutes(env, service, gateway));
   if (admin) {
     app.use('/api/admin/*', loadSession(service, env.APP_ORIGIN));

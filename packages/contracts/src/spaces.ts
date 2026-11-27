@@ -32,7 +32,18 @@ export const createMilestoneSchema = z
       (Date.parse(value.endDate) - Date.parse(value.startDate)) / 86400000 <= 6,
     'A weekly milestone must span one to seven days.',
   );
+export const codingSchema = z
+  .object({
+    language: z.literal('javascript'),
+    starterCode: z.string().max(8000),
+    samples: z
+      .array(z.object({ input: z.string().max(2000), output: z.string().max(2000) }).strict())
+      .min(1)
+      .max(5),
+  })
+  .strict();
 export const taskFieldsSchema = z.object({
+  coding: codingSchema.optional(),
   milestoneId: entityIdSchema,
   title: z.string().trim().min(1).max(150),
   prompt: z.string().trim().min(1).max(6000),

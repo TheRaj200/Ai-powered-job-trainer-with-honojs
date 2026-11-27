@@ -141,8 +141,29 @@ function RoadmapEditor({
     const parsed = intakeSchema.safeParse(intake);
     const parsedPlan = plan ? roadmapPlanSchema.safeParse(plan) : null;
     if (!parsed.success || (parsedPlan && !parsedPlan.success)) {
+      const labels: Record<string, string> = {
+        role: 'Target role',
+        currentSkills: 'Current skills',
+        skills: 'Current skills',
+        topics: 'Topics',
+        language: 'Language',
+        startDate: 'Start date',
+        endDate: 'End date',
+        minutesByDay: 'Daily availability',
+      };
+      const issues = !parsed.success
+        ? parsed.error.issues
+        : parsedPlan && !parsedPlan.success
+          ? parsedPlan.error.issues
+          : [];
       setError(
-        'Check goal fields, dates and task details. Use a planning window of up to four weeks.',
+        issues
+          .slice(0, 4)
+          .map(
+            (issue) =>
+              `${labels[String(issue.path[0])] ?? (issue.path.join(' → ') || 'Planning window')}: ${issue.message}`,
+          )
+          .join(' '),
       );
       return;
     }
@@ -157,6 +178,7 @@ function RoadmapEditor({
         {(['materials', 'goal', 'preview'] as const).map((t) => (
           <button
             key={t}
+            disabled={busy}
             aria-pressed={tab === t}
             onClick={() => {
               if (pdfPending && t !== tab && !window.confirm('Discard the unsaved PDF text?'))
@@ -193,7 +215,7 @@ function RoadmapEditor({
       {state.error && <p role="alert">{state.error}</p>}
       {tab === 'materials' && (
         <>
-          {dirty && <p role="status">Save goal or plan edits before changing materials.</p>}
+          {editorDirty && <p role="status">Save goal or plan edits before changing materials.</p>}
           <p>
             Shared-space members can read these sources. Links are saved as references; paste their
             content to use it in a plan.
@@ -248,48 +270,51 @@ function RoadmapEditor({
             </article>
           ))}
           {space.canManage && (
-            <fieldset disabled={!editable || dirty}>
-              <ActionForm
-                label="Add material"
-                onSubmit={async (f) => {
-                  await post(base + '/materials', {
-                    expectedRevision: state.revision,
-                    material: {
-                      title: str(f, 'title'),
-                      kind: str(f, 'kind'),
-                      text: str(f, 'text'),
-                      url: str(f, 'url'),
-                    },
-                  });
-                  reload();
-                }}
-              >
-                <Field name="title" label="Source title" maxLength={120} />
-                <label>
-                  Material type
-                  <select name="kind">
-                    <option value="questions">Questions</option>
-                    <option value="topics">Topics</option>
-                    <option value="notes">Notes</option>
-                    <option value="link">Reference link</option>
-                  </select>
-                </label>
-                <Field
-                  name="text"
-                  label="Original text"
-                  type="textarea"
-                  required={false}
-                  maxLength={12000}
-                />
-                <Field
-                  name="url"
-                  label="Source URL (optional for pasted text)"
-                  type="url"
-                  required={false}
-                  maxLength={2000}
-                />
-              </ActionForm>
-            </fieldset>
+            <details className="material-paste">
+              <summary>Paste text or add a link</summary>
+              <fieldset disabled={!editable || dirty}>
+                <ActionForm
+                  label="Add material"
+                  onSubmit={async (f) => {
+                    await post(base + '/materials', {
+                      expectedRevision: state.revision,
+                      material: {
+                        title: str(f, 'title'),
+                        kind: str(f, 'kind'),
+                        text: str(f, 'text'),
+                        url: str(f, 'url'),
+                      },
+                    });
+                    reload();
+                  }}
+                >
+                  <Field name="title" label="Source title" maxLength={120} />
+                  <label>
+                    Material type
+                    <select name="kind">
+                      <option value="questions">Questions</option>
+                      <option value="topics">Topics</option>
+                      <option value="notes">Notes</option>
+                      <option value="link">Reference link</option>
+                    </select>
+                  </label>
+                  <Field
+                    name="text"
+                    label="Original text"
+                    type="textarea"
+                    required={false}
+                    maxLength={12000}
+                  />
+                  <Field
+                    name="url"
+                    label="Source URL (optional for pasted text)"
+                    type="url"
+                    required={false}
+                    maxLength={2000}
+                  />
+                </ActionForm>
+              </fieldset>
+            </details>
           )}
         </>
       )}

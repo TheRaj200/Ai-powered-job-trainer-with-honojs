@@ -147,7 +147,7 @@ test('create a space, weekly milestone and task, then save and submit an answer'
   await page.getByLabel('Week starts').fill('2030-01-01');
   await page.getByLabel('Week ends').fill('2030-01-07');
   await page.getByRole('button', { name: 'Add milestone', exact: true }).click();
-  await page.getByText('Add a text task', { exact: true }).click();
+  await page.getByText('Add a task', { exact: true }).click();
   await page.getByLabel('Task title').fill('State updates');
   await page.getByLabel('Question / instructions').fill('Explain batching');
   await page.getByLabel('Learning objective').fill('Understand rendering');

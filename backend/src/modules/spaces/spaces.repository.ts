@@ -186,6 +186,7 @@ export class SpacesRepository {
       rubric: version.rubric,
       estimatedMinutes: version.estimatedMinutes,
       scheduledDate: version.scheduledDate,
+      ...(version.coding ? { coding: version.coding } : {}),
     };
   }
   private publicTask(task: TaskDocument, version: TaskVersionDocument) {

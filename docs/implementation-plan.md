@@ -167,3 +167,17 @@ Implemented the first bounded material-to-plan flow under **Materials & AI roadm
 - API compression negotiates gzip/deflate for eligible JSON at least 1 KiB. Auth/invitation/Set-Cookie responses and streaming/media are excluded. Backend code and bootstrap scripts use Pino; roadmap logs include safe outcome metadata, never raw materials/prompts or keys.
 
 Still pending: conversational adaptive clarification/diagnostic, arbitrary-length plans, richer task ordering/milestone editing, PDF/sheet/image/video ingestion, automatic link fetching, voice/code execution, real-provider quality evaluation and hosted multi-user/load validation. This slice does not mark the full PRD complete. See `AGENTS.md` for consolidated user decisions and implementation rules.
+
+## PDF text import — 27 November 2026
+
+**Materials & AI roadmap → Materials → Choose PDF** now accepts text-based PDFs in the browser. PDF.js is lazy-loaded and parses in a worker; the original binary is not uploaded, stored on Render, or sent to an AI provider. The user reviews/edits extracted text before explicitly saving it through the existing authorized material endpoint. Saved sources include filename, page count and page markers; text participates in roadmap generation and review retrieval.
+
+Limits: 5 MB, 50 pages, 30-second parsing timeout, and 12,000 extracted characters per source within the existing 24,000-character library limit. A truncated extraction shows a warning before save. Pages without readable text are reported; OCR, original-file retention/download, layout/table fidelity and scanned-PDF recognition are not implemented. Cancel and failure paths do not save partial material automatically. Original PDF storage remains a future Cloudinary integration.
+
+## Isolated JavaScript sample execution — 27 November 2026
+
+Implemented a separate five-layer executions module, explicit shared contracts, durable MongoDB jobs, author-private results with audited administrator access, idempotent enqueue, daily global/user quotas and one outstanding run/user. The worker revalidates access, enforces a lease and fails interrupted jobs instead of automatically resubmitting. Judge0 adapter uses HTTPS, base64 payloads, async token polling, no redirects, execution limits, network-disabled requests and bounded response/output. It never executes learner code in Node/API.
+
+UI now provides Run samples independently of Save draft/Submit answer, keeps code through failures, polls only pending work, displays sample output and marks stale results after edits. Runner is disabled until configured. Static AI review remains independent; no hidden tests, readiness score or live sandbox-security claim. Configuration and lifecycle are in code-execution.md. Existing PDF text import and text task flows remain supported.
+
+Still pending: live configured-runner smoke test and isolation verification, hidden test authoring, voice practice, original-file Cloudinary storage/OCR, richer progress analytics, AI-generated coding specs, live provider quality evaluation and hosted load testing.

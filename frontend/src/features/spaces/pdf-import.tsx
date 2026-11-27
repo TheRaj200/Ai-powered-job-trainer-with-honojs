@@ -43,7 +43,7 @@ export function PdfImport({
     setReading(true);
     setStatus('Reading PDF…');
     try {
-      if (file.size > 5 * 1024 * 1024) throw new Error('Choose a PDF smaller than 5 MB.');
+      if (file.size > 30 * 1024 * 1024) throw new Error('Choose a PDF smaller than 30 MB.');
       const { extractPdf } = await import('./pdf-extract');
       const result = await extractPdf(file, controller.signal, (page, total) => {
         if (!controller.signal.aborted) setStatus(`Reading page ${page} of ${total}…`);
@@ -101,7 +101,7 @@ export function PdfImport({
       <div className="pdf-import-heading">
         <div>
           <h3>Import a PDF</h3>
-          <p>Text-based PDF · up to 5 MB / 50 pages</p>
+          <p>Text-based PDF · up to 30 MB / 50 pages</p>
         </div>
         <label className="pdf-file-label">
           Choose PDF

@@ -1,14 +1,16 @@
 import { useBlocker, useLocation } from 'react-router-dom';
 import { Skeleton } from '../../components/skeleton';
 import { Link } from 'react-router-dom';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   spaceDetailSchema,
   taskDetailSchema,
   draftResponseSchema,
 } from '@interview-trainer/contracts';
 import { useAuth } from '../auth/auth-context';
+import { ExecutionPanel } from './execution-panel';
 import { post, useResource, Attempts, Pages } from './spaces-ui';
+const CodeEditor = lazy(() => import('./code-editor'));
 export function TaskWorkspace({ id, taskId }: { id: string; taskId: string }) {
   const { session } = useAuth();
   const location = useLocation();
@@ -104,7 +106,9 @@ export function TaskWorkspace({ id, taskId }: { id: string; taskId: string }) {
         <>
           <header className="page-heading">
             <div>
-              <span className="eyebrow">TEXT PRACTICE</span>
+              <span className="eyebrow">
+                {data.task.coding ? 'JAVASCRIPT PRACTICE' : 'TEXT PRACTICE'}
+              </span>
               <h1>{data.task.title}</h1>
             </div>
             <span className="tag">{data.task.estimatedMinutes} min</span>
@@ -115,6 +119,15 @@ export function TaskWorkspace({ id, taskId }: { id: string; taskId: string }) {
                 QUESTION <span>v{data.task.version}</span>
               </div>
               <p className="question-text preserve">{data.task.prompt}</p>
+              {data.task.coding?.samples.map((sample, index) => (
+                <section className="coding-sample" key={index}>
+                  <h3>Sample {index + 1}</h3>
+                  <h4>Input</h4>
+                  <pre>{sample.input || '(empty)'}</pre>
+                  <h4>Expected output</h4>
+                  <pre>{sample.output || '(empty)'}</pre>
+                </section>
+              ))}
               {data.task.provenance && (
                 <details>
                   <summary>
@@ -149,7 +162,9 @@ export function TaskWorkspace({ id, taskId }: { id: string; taskId: string }) {
             </section>
             <section className="editor-panel">
               <div className="editor-heading">
-                <label htmlFor="practice-answer">Your answer</label>
+                <label htmlFor={data.task.coding ? undefined : 'practice-answer'}>
+                  {data.task.coding ? 'Your code' : 'Your answer'}
+                </label>
                 <span>
                   {busy
                     ? 'Saving…'
@@ -160,22 +175,61 @@ export function TaskWorkspace({ id, taskId }: { id: string; taskId: string }) {
                         : 'Text answer'}
                 </span>
               </div>
-              <textarea
-                id="practice-answer"
-                className="answer-editor"
-                aria-label="Your answer"
-                placeholder="Start your answer…"
-                value={answer}
-                maxLength={8000}
-                onChange={(e) => setAnswer(e.target.value)}
-                disabled={
-                  busy ||
-                  data.memberId !== session?.user.id ||
-                  data.task.archived ||
-                  !space.data ||
-                  space.data.space.archived
-                }
-              />
+              {data.task.coding ? (
+                <>
+                  <Suspense fallback={<Skeleton />}>
+                    <CodeEditor
+                      value={answer}
+                      onChange={setAnswer}
+                      disabled={
+                        busy ||
+                        data.memberId !== session?.user.id ||
+                        data.task.archived ||
+                        !space.data ||
+                        space.data.space.archived
+                      }
+                    />
+                  </Suspense>
+                  {data.task.coding.starterCode && (
+                    <button
+                      className="quiet"
+                      disabled={
+                        busy ||
+                        data.memberId !== session?.user.id ||
+                        data.task.archived ||
+                        !space.data ||
+                        space.data.space.archived
+                      }
+                      onClick={() => {
+                        if (
+                          !answer ||
+                          window.confirm('Replace your current code with the starter code?')
+                        )
+                          setAnswer(data.task.coding!.starterCode);
+                      }}
+                    >
+                      Use starter code
+                    </button>
+                  )}
+                </>
+              ) : (
+                <textarea
+                  id="practice-answer"
+                  className="answer-editor"
+                  aria-label="Your answer"
+                  placeholder="Start your answer…"
+                  value={answer}
+                  maxLength={8000}
+                  onChange={(e) => setAnswer(e.target.value)}
+                  disabled={
+                    busy ||
+                    data.memberId !== session?.user.id ||
+                    data.task.archived ||
+                    !space.data ||
+                    space.data.space.archived
+                  }
+                />
+              )}
               <div className="editor-meta">
                 <span>{answer.length.toLocaleString()} / 8,000</span>
                 <details>
@@ -219,6 +273,24 @@ export function TaskWorkspace({ id, taskId }: { id: string; taskId: string }) {
               )}
               {editorVersion > 0 && editorVersion !== data.task.version && (
                 <p role="alert">The question changed. Copy your answer before reloading.</p>
+              )}
+              {data.task.coding && (
+                <ExecutionPanel
+                  samples={data.task.coding.samples}
+                  spaceId={id}
+                  taskId={taskId}
+                  memberId={data.memberId}
+                  version={data.task.version}
+                  code={answer}
+                  disabled={
+                    busy ||
+                    data.memberId !== session?.user.id ||
+                    data.task.archived ||
+                    !space.data ||
+                    space.data.space.archived ||
+                    editorVersion !== data.task.version
+                  }
+                />
               )}
             </section>
           </div>

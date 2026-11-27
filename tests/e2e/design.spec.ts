@@ -6,7 +6,7 @@ const userId = 'u'.repeat(43),
   milestoneId = 'm'.repeat(43),
   taskId = 't'.repeat(43);
 const today = new Date().toISOString().slice(0, 10);
-async function fixture(page: Page) {
+async function fixture(page: Page, coding = false) {
   const common = {
     ownerId: userId,
     goal: 'Build clear, confident explanations.',
@@ -24,6 +24,15 @@ async function fixture(page: Page) {
     { ...common, id: archivedId, title: 'JavaScript fundamentals', archived: true },
   ];
   const task = {
+    ...(coding
+      ? {
+          coding: {
+            language: 'javascript',
+            starterCode: 'console.log(5);',
+            samples: [{ input: '2 3', output: '5' }],
+          },
+        }
+      : {}),
     id: taskId,
     milestoneId,
     title: 'Explain React reconciliation',
@@ -43,6 +52,8 @@ async function fixture(page: Page) {
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());
     const p = url.pathname;
+    if (p.startsWith('/api/executions/'))
+      return route.fulfill({ json: { enabled: false, latest: null } });
     const json = (value: unknown) => route.fulfill({ json: value });
     if (p === '/api/auth/me')
       return json({
@@ -242,6 +253,7 @@ test('material intake, saved goal, generated preview and activation form a compl
   });
   await page.goto(`/spaces/${spaceId}`);
   await page.getByText('Materials & AI roadmap', { exact: true }).click();
+  await page.getByText('Paste text or add a link', { exact: true }).click();
   await page.getByLabel('Source title').fill('React notes');
   await page.getByLabel('Original text', { exact: true }).fill('React batches state updates.');
   await page.getByRole('button', { name: 'Add material', exact: true }).click();
@@ -302,4 +314,292 @@ test('milestone form catches invalid weeks locally and displays server validatio
   await expect(page.getByRole('alert')).toHaveText('Use a different weekly title.');
   expect(writes).toBe(1);
   await expect(page.getByLabel('Milestone title', { exact: true })).toHaveValue('Rendering');
+});
+
+function textPdf(text: string) {
+  const stream = text ? `BT /F1 12 Tf 50 740 Td (${text}) Tj ET` : '';
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`,
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = [0];
+  objects.forEach((obj, i) => {
+    offsets.push(Buffer.byteLength(pdf));
+    pdf += `${i + 1} 0 obj\n${obj}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 6\n0000000000 65535 f \n${offsets
+    .slice(1)
+    .map((n) => `${String(n).padStart(10, '0')} 00000 n \n`)
+    .join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(pdf);
+}
+
+test('PDF import extracts real text, requires review, saves metadata and handles unreadable files', async ({
+  page,
+}, info) => {
+  await fixture(page);
+  const state: import('@interview-trainer/contracts').RoadmapState = {
+    revision: 0,
+    materials: [],
+    intake: null,
+    plan: null,
+    status: 'idle',
+    error: null,
+    provider: null,
+    model: null,
+    activePlanId: null,
+  };
+  let writes = 0;
+  await page.route('**/api/roadmaps/**', async (r) => {
+    if (r.request().method() === 'POST') {
+      writes++;
+      const body = r.request().postDataJSON();
+      state.materials.push({
+        ...body.material,
+        id: 'p'.repeat(43),
+        createdAt: new Date().toISOString(),
+      });
+      state.revision++;
+    }
+    await r.fulfill({ json: state });
+  });
+  await page.goto(`/spaces/${spaceId}`);
+  await page.getByText('Materials & AI roadmap', { exact: true }).click();
+  await page.getByLabel('Choose PDF', { exact: true }).setInputFiles({
+    name: 'broken.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('not a PDF'),
+  });
+  await expect(page.getByRole('alert')).toContainText('not a valid PDF');
+  await page
+    .getByLabel('Choose PDF', { exact: true })
+    .setInputFiles({ name: 'blank.pdf', mimeType: 'application/pdf', buffer: textPdf('') });
+  await expect(page.getByRole('alert')).toContainText('No readable text');
+  await page.getByLabel('Choose PDF', { exact: true }).setInputFiles({
+    name: 'React-notes.pdf',
+    mimeType: 'application/pdf',
+    buffer: textPdf('Explain React state batching with an example.'),
+  });
+  await expect(page.getByLabel('Extracted PDF text')).toContainText('Explain React state batching');
+  expect(writes).toBe(0);
+  await page
+    .getByLabel('Extracted PDF text')
+    .fill('[Page 1]\nExplain React state batching with a counter example.');
+  await page.screenshot({ path: info.outputPath('pdf-import.png'), fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Save PDF material' }).click();
+  await page.getByRole('button', { name: '1. Materials' }).click();
+  await expect(page.getByRole('heading', { name: 'React-notes', exact: true })).toBeVisible();
+  expect(writes).toBe(1);
+  expect(state.materials[0]?.kind).toBe('pdf');
+  expect(state.materials[0]?.pdf).toEqual({ fileName: 'React-notes.pdf', pages: 1 });
+  expect(state.materials[0]?.text).toContain('counter example');
+});
+
+test('coding workspace edits and saves code without running it and displays sample cases', async ({
+  page,
+}) => {
+  await fixture(page);
+  let answer = '';
+  let revision = 0;
+  await page.route(`**/api/spaces/${spaceId}/tasks/${taskId}**`, async (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      answer = body.answer;
+      revision++;
+      return route.fulfill({ json: { answer, revision } });
+    }
+    return route.fulfill({
+      json: {
+        task: {
+          id: taskId,
+          milestoneId,
+          title: 'Add two numbers',
+          prompt: 'Print the sum.',
+          objective: 'Parse input',
+          rubric: 'Handle negatives',
+          scheduledDate: today,
+          estimatedMinutes: 20,
+          version: 1,
+          archived: false,
+          coding: {
+            language: 'javascript',
+            starterCode: 'console.log(2 + 3);',
+            samples: [{ input: '2 3', output: '5' }],
+          },
+        },
+        draft: { answer, revision },
+        attempts: [],
+        hasMore: false,
+        memberId: userId,
+      },
+    });
+  });
+  await page.goto(`/spaces/${spaceId}/tasks/${taskId}`);
+  await expect(page.getByRole('heading', { name: 'Sample 1' })).toBeVisible();
+  await page.getByRole('button', { name: 'Use starter code' }).click();
+  const editor = page.getByRole('textbox', { name: 'Your code' });
+  await expect(editor).toContainText('console.log(2 + 3);');
+  await editor.fill('console.log(5);');
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  await expect(page.getByRole('status')).toHaveText('Draft saved.');
+  expect(answer).toBe('console.log(5);');
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Your code' })).toContainText('console.log(5);');
+  await expect(
+    page.getByText('Runs on this device.', {
+      exact: false,
+    }),
+  ).toBeVisible();
+});
+
+test('run samples polls without losing code, marks stale results and preserves edits on runner failure', async ({
+  page,
+}, info) => {
+  await fixture(page, true);
+  let latest: import('@interview-trainer/contracts').Execution | null = null;
+  let runs = 0;
+  await page.route('**/api/executions/**', async (route) => {
+    if (route.request().method() === 'POST') {
+      runs++;
+      if (runs > 1)
+        return route.fulfill({
+          status: 503,
+          json: {
+            error: {
+              code: 'RUNNER_UNAVAILABLE',
+              message: 'Runner temporarily unavailable.',
+              requestId: 'test',
+            },
+          },
+        });
+      const body = route.request().postDataJSON();
+      latest = {
+        id: 'e'.repeat(43),
+        version: body.version,
+        code: body.code,
+        status: 'queued',
+        results: [],
+        samples: [{ input: '2 3', output: '5' }],
+        error: null,
+        createdAt: new Date().toISOString(),
+      };
+      return route.fulfill({ json: latest });
+    }
+    if (latest)
+      latest = {
+        ...latest,
+        status: 'completed',
+        results: [{ status: 'wrong_output', stdout: '6\n', stderr: '' }],
+      };
+    return route.fulfill({ json: { enabled: true, latest } });
+  });
+  await page.goto(`/spaces/${spaceId}/tasks/${taskId}`);
+  const editor = page.getByRole('textbox', { name: 'Your code' });
+  await editor.fill('console.log(6);');
+  await page.getByText('Execution settings', { exact: true }).click();
+  await page.getByLabel('Run with', { exact: true }).selectOption('server');
+  const savePosition = await page
+    .getByRole('button', { name: 'Save draft', exact: true })
+    .boundingBox();
+  const runPosition = await page
+    .getByRole('button', { name: 'Run samples', exact: true })
+    .boundingBox();
+  expect(savePosition!.y).toBeLessThan(runPosition!.y);
+  await page.getByRole('button', { name: 'Run samples', exact: true }).click();
+  await expect(page.getByText('Sample 1 · Wrong output', { exact: true })).toBeVisible();
+  await expect(editor).toHaveText('console.log(6);');
+  await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible();
+  await editor.fill('console.log(5);');
+  await expect(
+    page.getByText('These results belong to earlier code or task version.', { exact: false }),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Run samples', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Runner temporarily unavailable.');
+  await expect(editor).toHaveText('console.log(5);');
+  expect(runs).toBe(2);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath('code-execution.png'), fullPage: true });
+});
+
+test('browser runner executes real WebAssembly without sending code to the execution API', async ({
+  page,
+}, info) => {
+  await fixture(page, true);
+  let remoteRuns = 0;
+  await page.route('**/api/executions/**', (route) => {
+    remoteRuns++;
+    return route.fulfill({ status: 503 });
+  });
+  await page.goto(`/spaces/${spaceId}/tasks/${taskId}`);
+  const editor = page.getByRole('textbox', { name: 'Your code' });
+  const run = page.getByRole('button', { name: 'Run samples', exact: true });
+  await editor.fill(
+    'console.log(input.trim().split(/\\s+/).map(Number).reduce((a, b) => a + b, 0));',
+  );
+  await run.click();
+  await expect(page.getByText('1 / 1 samples passed.', { exact: true })).toBeVisible({
+    timeout: 20000,
+  });
+  await editor.fill('print(Number(readline().split(" ")[0]) + 4);');
+  await expect(
+    page.getByText('These results belong to earlier code', { exact: false }),
+  ).toBeVisible();
+  await run.click();
+  await expect(page.getByText('Sample 1 · Wrong output', { exact: true })).toBeVisible();
+  await expect(page.getByText('Unsaved changes', { exact: true })).toBeVisible();
+  expect(remoteRuns).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath('browser-execution.png'), fullPage: true });
+});
+
+test('browser limits stop infinite loops, excessive output and unavailable APIs without freezing the editor', async ({
+  page,
+}) => {
+  await fixture(page, true);
+  await page.goto(`/spaces/${spaceId}/tasks/${taskId}`);
+  const editor = page.getByRole('textbox', { name: 'Your code' });
+  const run = page.getByRole('button', { name: 'Run samples', exact: true });
+  await editor.fill('while (true) {}');
+  await run.click();
+  await expect(page.getByText('Sample 1 · Time limit', { exact: true })).toBeVisible({
+    timeout: 20000,
+  });
+  await editor.fill('console.log("x".repeat(9000));');
+  await run.click();
+  await expect(
+    page.getByText('Output limit exceeded (8,000 characters).', { exact: true }),
+  ).toBeVisible();
+  await editor.fill('fetch("https://example.com");');
+  await run.click();
+  await expect(page.getByText('JavaScript error. Check syntax', { exact: false })).toBeVisible();
+  await editor.fill('console.log(5);');
+  await run.click();
+  await expect(page.getByText('1 / 1 samples passed.', { exact: true })).toBeVisible();
+});
+
+test('browser runs are cancellable and each run starts with fresh globals', async ({ page }) => {
+  await fixture(page, true);
+  await page.goto(`/spaces/${spaceId}/tasks/${taskId}`);
+  const editor = page.getByRole('textbox', { name: 'Your code' });
+  const run = page.getByRole('button', { name: 'Run samples', exact: true });
+  await editor.fill('globalThis.count = (globalThis.count || 0) + 1; console.log(count + 4);');
+  await run.click();
+  await expect(page.getByText('1 / 1 samples passed.', { exact: true })).toBeVisible({
+    timeout: 20000,
+  });
+  await run.click();
+  await expect(run).toBeEnabled();
+  await expect(page.getByText('1 / 1 samples passed.', { exact: true })).toBeVisible();
+  await editor.fill('while (true) {}');
+  await run.click();
+  await page.getByRole('button', { name: 'Cancel run' }).click();
+  await expect(page.getByRole('alert')).toContainText('cancelled');
+  await expect(editor).toHaveText('while (true) {}');
+  await expect(run).toBeEnabled();
 });

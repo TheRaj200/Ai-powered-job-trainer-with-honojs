@@ -1,4 +1,7 @@
 import { roadmapPlanSchema } from '@interview-trainer/contracts';
+import { createCodeRunner } from './integrations/judge0.js';
+import { ExecutionsRepository } from './modules/executions/executions.repository.js';
+import { ExecutionsService } from './modules/executions/executions.service.js';
 import { createStructuredProvider } from './integrations/ai/provider.js';
 import { RoadmapsRepository } from './modules/roadmaps/roadmaps.repository.js';
 import { RoadmapsService } from './modules/roadmaps/roadmaps.service.js';
@@ -41,6 +44,14 @@ try {
     createStructuredProvider(env, roadmapPlanSchema, 'preparation_roadmap'),
     logger,
   );
+  const executionRepository = new ExecutionsRepository(client, client.db(env.MONGODB_DB));
+  await executionRepository.ensureIndexes();
+  const executions = new ExecutionsService(
+    executionRepository,
+    createCodeRunner(env),
+    { user: env.CODE_RUNS_PER_USER, global: env.CODE_RUNS_GLOBAL },
+    logger,
+  );
   const app = createApp(
     env,
     new AuthService(repository, env.APP_ORIGIN),
@@ -50,10 +61,12 @@ try {
     new SpacesService(spacesRepository),
     reviews,
     roadmaps,
+    executions,
   );
   const stopRoadmaps = roadmaps.start(() =>
     logger.warn('Roadmap worker cycle failed; queued work remains durable.'),
   );
+  const stopExecutions = executions.start(() => logger.warn('Execution worker cycle failed.'));
   const stopReviews = reviews.start(() =>
     logger.warn('Review worker cycle failed; durable jobs will be retried.'),
   );
@@ -69,7 +82,7 @@ try {
     deadline.unref();
     server.close(() => {
       providers.close();
-      void Promise.all([stopReviews(), stopRoadmaps()])
+      void Promise.all([stopReviews(), stopRoadmaps(), stopExecutions()])
         .then(() => client.close())
         .then(
           () => {

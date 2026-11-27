@@ -1,4 +1,8 @@
 import { RoadmapsRepository } from '../../src/modules/roadmaps/roadmaps.repository.js';
+import { ExecutionsRepository } from '../../src/modules/executions/executions.repository.js';
+import { ExecutionsService } from '../../src/modules/executions/executions.service.js';
+import type { CodeRunner } from '../../src/integrations/judge0.js';
+import { executionsResponseSchema, executionSchema } from '@interview-trainer/contracts';
 import {
   RoadmapsService,
   type RoadmapProvider,
@@ -36,6 +40,11 @@ import { AdminRepository } from '../../src/modules/admin/admin.repository.js';
 import { AdminService } from '../../src/modules/admin/admin.service.js';
 
 let mongo: MongoMemoryReplSet;
+let executionRepository: ExecutionsRepository;
+let executions: ExecutionsService;
+const testRunner: CodeRunner = {
+  run: vi.fn(async () => [{ status: 'passed' as const, stdout: '5\n', stderr: '' }]),
+};
 let client: MongoClient;
 let repository: AuthRepository;
 let service: AuthService;
@@ -146,6 +155,14 @@ beforeAll(async () => {
   roadmapRepository = new RoadmapsRepository(client, client.db('auth_test'));
   await roadmapRepository.ensureIndexes();
   roadmaps = new RoadmapsService(roadmapRepository, testRoadmapProvider);
+  executionRepository = new ExecutionsRepository(client, client.db('auth_test'));
+  await executionRepository.ensureIndexes();
+  executions = new ExecutionsService(
+    executionRepository,
+    testRunner,
+    { user: 2, global: 10 },
+    createLogger('silent'),
+  );
   app = createApp(
     env,
     service,
@@ -155,6 +172,7 @@ beforeAll(async () => {
     new SpacesService(spaces),
     reviews,
     roadmaps,
+    executions,
   );
 });
 beforeEach(async () => {
@@ -162,6 +180,8 @@ beforeEach(async () => {
   await Promise.all([
     ...[
       'roadmaps',
+      'executions',
+      'executionUsage',
       'roadmapVersions',
       'roadmapUsage',
       'reviewReferences',
@@ -1226,4 +1246,230 @@ it('replacing an activated roadmap preserves previous attempts and manual tasks'
       .collection('roadmapVersions')
       .countDocuments({ spaceId: f.space.id }),
   ).toBe(2);
+});
+
+it('stores reviewed PDF text and validates its source metadata through the existing authorized material flow', async () => {
+  const f = await preparationFixture();
+  const material = {
+    title: 'React PDF',
+    kind: 'pdf',
+    text: '[Page 1]\nExplain batching.',
+    url: '',
+    pdf: { fileName: 'react.pdf', pages: 1 },
+  };
+  const response = await roadmapRequest(f.owner, f.space.id, '/materials', {
+    expectedRevision: 0,
+    material,
+  });
+  expect(response.status).toBe(200);
+  const state = roadmapStateSchema.parse(await response.json());
+  expect(state.materials[0]?.pdf).toEqual(material.pdf);
+  expect(state.materials[0]?.text).toContain('[Page 1]');
+  expect(
+    (
+      await roadmapRequest(f.friend, f.space.id, '/materials', {
+        expectedRevision: state.revision,
+        material,
+      })
+    ).status,
+  ).toBe(403);
+  expect(
+    (
+      await roadmapRequest(f.owner, f.space.id, '/materials', {
+        expectedRevision: state.revision,
+        material: { ...material, pdf: undefined },
+      })
+    ).status,
+  ).toBe(400);
+});
+
+it('preserves coding task snapshots across edits and enforces creator access and sample limits', async () => {
+  const f = await preparationFixture();
+  const coding = {
+    language: 'javascript',
+    starterCode: '// Solve here',
+    samples: [{ input: '2 3', output: '5' }],
+  };
+  const path = `/${f.space.id}/tasks`;
+  expect((await spaceRequest(f.friend, path, { ...f.input, coding })).status).toBe(403);
+  expect(
+    (await spaceRequest(f.owner, path, { ...f.input, coding: { ...coding, samples: [] } })).status,
+  ).toBe(400);
+  const created = await spaceRequest(f.owner, path, { ...f.input, coding });
+  expect(created.status).toBe(201);
+  const task = taskSchema.parse(await created.json());
+  expect(task.coding).toEqual(coding);
+  const base = `${path}/${task.id}`;
+  expect(
+    (
+      await spaceRequest(f.friend, `${base}/submit`, {
+        version: 1,
+        answer: 'console.log(5);',
+        idempotencyKey: crypto.randomUUID(),
+      })
+    ).status,
+  ).toBe(201);
+  expect(
+    (await spaceRequest(f.owner, `${base}/edit`, { ...f.input, expectedVersion: 1 })).status,
+  ).toBe(200);
+  const detail = taskDetailSchema.parse(await (await spaceRequest(f.friend, base)).json());
+  expect(detail.task.coding).toBeUndefined();
+  expect(detail.attempts[0]?.snapshot.coding).toEqual(coding);
+  expect(detail.attempts[0]?.answer).toBe('console.log(5);');
+});
+
+const executionRequest = (
+  cookie: string,
+  spaceId: string,
+  taskId: string,
+  body?: unknown,
+  memberId?: string,
+) =>
+  request(`/api/executions/${spaceId}/${taskId}${memberId ? `?memberId=${memberId}` : ''}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { ...writeHeaders, Cookie: cookie },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+async function codingFixture() {
+  const f = await preparationFixture();
+  const task = taskSchema.parse(
+    await (
+      await spaceRequest(f.owner, `/${f.space.id}/tasks`, {
+        ...f.input,
+        coding: {
+          language: 'javascript',
+          starterCode: '',
+          samples: [{ input: '2 3', output: '5' }],
+        },
+      })
+    ).json(),
+  );
+  return { ...f, codingTask: task };
+}
+it('queues code idempotently, keeps drafts independent and protects results with audited admin access', async () => {
+  const f = await codingFixture();
+  const input = { version: 1, code: 'console.log(5);', idempotencyKey: randomUUID() };
+  const responses = await Promise.all([
+    executionRequest(f.friend, f.space.id, f.codingTask.id, input),
+    executionRequest(f.friend, f.space.id, f.codingTask.id, input),
+  ]);
+  expect(responses.map((r) => r.status)).toEqual([202, 202]);
+  const [first, second] = await Promise.all(
+    responses.map(async (r) => executionSchema.parse(await r.json())),
+  );
+  expect(first!.id).toBe(second!.id);
+  expect(
+    (await executionRequest(f.friend, f.space.id, f.codingTask.id, { ...input, code: 'other' }))
+      .status,
+  ).toBe(409);
+  expect((await executionRequest(f.outsider, f.space.id, f.codingTask.id, input)).status).toBe(404);
+  expect(
+    (await executionRequest(f.owner, f.space.id, f.codingTask.id, undefined, f.friendId)).status,
+  ).toBe(403);
+  await executions.runOnce();
+  const result = executionsResponseSchema.parse(
+    await (await executionRequest(f.friend, f.space.id, f.codingTask.id)).json(),
+  );
+  expect(result.latest?.status).toBe('completed');
+  expect(result.latest?.results[0]?.status).toBe('passed');
+  expect(
+    (await executionRequest(f.admin, f.space.id, f.codingTask.id, undefined, f.friendId)).status,
+  ).toBe(200);
+  expect(
+    await client
+      .db('auth_test')
+      .collection('adminAudit')
+      .countDocuments({ action: 'execution.read' }),
+  ).toBeGreaterThan(0);
+  expect(
+    await client.db('auth_test').collection('drafts').countDocuments({ taskId: f.codingTask.id }),
+  ).toBe(0);
+  expect(
+    await client.db('auth_test').collection('attempts').countDocuments({ taskId: f.codingTask.id }),
+  ).toBe(0);
+  await spaceRequest(f.owner, `/${f.space.id}/members/${f.friendId}/remove`, {});
+  expect((await executionRequest(f.friend, f.space.id, f.codingTask.id)).status).toBe(404);
+});
+it('enforces coding versions, daily quotas and expired lease fencing without automatic resubmission', async () => {
+  const f = await codingFixture();
+  const input = { version: 1, code: 'console.log(5);', idempotencyKey: randomUUID() };
+  expect((await executionRequest(f.friend, f.space.id, f.task.id, input)).status).toBe(400);
+  expect(
+    (await executionRequest(f.friend, f.space.id, f.codingTask.id, { ...input, version: 2 }))
+      .status,
+  ).toBe(409);
+  expect((await executionRequest(f.friend, f.space.id, f.codingTask.id, input)).status).toBe(202);
+  expect(
+    (
+      await executionRequest(f.friend, f.space.id, f.codingTask.id, {
+        ...input,
+        idempotencyKey: randomUUID(),
+      })
+    ).status,
+  ).toBe(409);
+  const claimed = (await executionRepository.claim())!;
+  await executionRepository.jobs.updateOne(
+    { _id: claimed._id },
+    { $set: { leaseUntil: new Date(0) } },
+  );
+  expect(await executionRepository.claim()).toBeNull();
+  await executionRepository.finish(claimed, [{ status: 'passed', stdout: '5', stderr: '' }], null);
+  expect((await executionRepository.jobs.findOne({ _id: claimed._id }))?.status).toBe('failed');
+  expect(
+    (
+      await executionRequest(f.friend, f.space.id, f.codingTask.id, {
+        ...input,
+        idempotencyKey: randomUUID(),
+      })
+    ).status,
+  ).toBe(202);
+  await executions.runOnce();
+  expect(
+    (
+      await executionRequest(f.friend, f.space.id, f.codingTask.id, {
+        ...input,
+        idempotencyKey: randomUUID(),
+      })
+    ).status,
+  ).toBe(429);
+});
+it('does not dispatch queued code after membership is revoked', async () => {
+  const f = await codingFixture();
+  const input = { version: 1, code: 'console.log(5);', idempotencyKey: randomUUID() };
+  expect((await executionRequest(f.friend, f.space.id, f.codingTask.id, input)).status).toBe(202);
+  await spaceRequest(f.owner, `/${f.space.id}/members/${f.friendId}/remove`, {});
+  const spy = vi.spyOn(testRunner, 'run');
+  spy.mockClear();
+  await executions.runOnce();
+  expect(spy).not.toHaveBeenCalled();
+  expect((await executionRepository.jobs.findOne({ taskId: f.codingTask.id }))?.status).toBe(
+    'failed',
+  );
+});
+
+it('turns runner output-limit failures into actionable errors without exposing provider details', async () => {
+  const f = await codingFixture();
+  const input = { version: 1, code: 'console.log(5);', idempotencyKey: randomUUID() };
+  expect((await executionRequest(f.friend, f.space.id, f.codingTask.id, input)).status).toBe(202);
+  vi.mocked(testRunner.run).mockRejectedValueOnce(new Error('RUNNER_OUTPUT_LIMIT'));
+  await executions.runOnce();
+  const result = executionsResponseSchema.parse(
+    await (await executionRequest(f.friend, f.space.id, f.codingTask.id)).json(),
+  );
+  expect(result.latest?.status).toBe('failed');
+  expect(result.latest?.error).toContain('Reduce printed output');
+  const disabled = new ExecutionsService(
+    executionRepository,
+    null,
+    { user: 2, global: 10 },
+    createLogger('silent'),
+  );
+  const auth = await service.authenticate(f.friend.replace('session=', ''));
+  expect((await disabled.latest(auth, 'test', f.space.id, f.codingTask.id)).enabled).toBe(false);
+  expect(() =>
+    disabled.enqueue(auth, 'test', f.space.id, f.codingTask.id, {
+      ...input,
+      idempotencyKey: randomUUID(),
+    }),
+  ).toThrow('not configured');
 });

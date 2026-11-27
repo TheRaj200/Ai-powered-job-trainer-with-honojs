@@ -1,0 +1,50 @@
+{
+  "name": "interview-trainer",
+  "private": true,
+  "type": "module",
+  "config": {
+    "mongodbMemoryServer": {
+      "disablePostinstall": true
+    }
+  },
+  "workspaces": [
+    "frontend",
+    "backend",
+    "packages/contracts"
+  ],
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "dev": "npm run build -w packages/contracts && concurrently -k -n api,web,contracts \"npm run dev -w backend\" \"npm run dev -w frontend\" \"npm run dev -w packages/contracts\"",
+    "build": "npm run build -w packages/contracts && npm run build -w backend && npm run build -w frontend",
+    "build:backend": "npm run build -w packages/contracts && npm run build -w backend",
+    "build:frontend": "npm run build -w packages/contracts && npm run build -w frontend",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "pretest": "npm run build -w packages/contracts",
+    "test": "vitest run",
+    "pretest:e2e": "npm run build -w packages/contracts",
+    "test:e2e": "playwright test",
+    "check": "npm run typecheck && npm test && npm run build",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^24.19.4",
+    "@types/passport": "^1.0.17",
+    "@types/passport-github2": "^1.2.9",
+    "@types/passport-google-oauth20": "^2.0.17",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "concurrently": "^10.0.7",
+    "mongodb-memory-server": "^11.4.0",
+    "nock": "^15.0.6",
+    "prettier": "^3.10.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}
